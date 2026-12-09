@@ -67,10 +67,12 @@ test('missing Import rows default each institution to enabled', () => {
   assert.strictEqual(ctx.isInstitutionEnabled_('Chase'), true);
   assert.strictEqual(ctx.isInstitutionEnabled_('Venmo'), true);
   assert.strictEqual(ctx.isInstitutionEnabled_('Amex'), true);
+  assert.strictEqual(ctx.isInstitutionEnabled_('Bank of America'), true);
   const senders = ctx.enabledTrustedSenders_();
   assert.deepStrictEqual(Object.keys(senders).sort(), [
     'americanexpress@welcome.americanexpress.com',
     'no.reply.alerts@chase.com',
+    'onlinebanking@ealerts.bankofamerica.com',
     'usaa.customer.service@mailcenter.usaa.com',
     'venmo@venmo.com'
   ].sort());
@@ -81,13 +83,15 @@ test('enabledTrustedSenders_ drops Chase when Import Chase is FALSE', () => {
     ['Import USAA', true],
     ['Import Chase', false],
     ['Import Venmo', 'TRUE'],
-    ['Import Amex', true]
+    ['Import Amex', true],
+    ['Import Bank of America', true]
   ]);
   const senders = ctx.enabledTrustedSenders_();
   assert.strictEqual(senders['no.reply.alerts@chase.com'], undefined);
   assert.strictEqual(senders['usaa.customer.service@mailcenter.usaa.com'], 'USAA');
   assert.strictEqual(senders['venmo@venmo.com'], 'Venmo');
   assert.strictEqual(senders['americanexpress@welcome.americanexpress.com'], 'Amex');
+  assert.strictEqual(senders['onlinebanking@ealerts.bankofamerica.com'], 'Bank of America');
   assert.strictEqual(ctx.isInstitutionEnabled_('Chase'), false);
 });
 
@@ -102,13 +106,15 @@ test('buildGmailQuery_ excludes disabled senders', () => {
     ['Import USAA', true],
     ['Import Chase', false],
     ['Import Venmo', false],
-    ['Import Amex', false]
+    ['Import Amex', false],
+    ['Import Bank of America', false]
   ]);
   const q = ctx.buildGmailQuery_();
   assert.match(q, /from:usaa\.customer\.service@mailcenter\.usaa\.com/);
   assert.doesNotMatch(q, /from:no\.reply\.alerts@chase\.com/);
   assert.doesNotMatch(q, /from:venmo@venmo\.com/);
   assert.doesNotMatch(q, /from:americanexpress@welcome\.americanexpress\.com/);
+  assert.doesNotMatch(q, /from:onlinebanking@ealerts\.bankofamerica\.com/);
   assert.match(q, /newer_than:30d/);
 });
 
@@ -117,7 +123,21 @@ test('buildGmailQuery_ uses no-match query when all institutions are off', () =>
     ['Import USAA', false],
     ['Import Chase', false],
     ['Import Venmo', false],
-    ['Import Amex', false]
+    ['Import Amex', false],
+    ['Import Bank of America', false]
   ]);
   assert.strictEqual(ctx.buildGmailQuery_(), 'label:"__gmail_transaction_alerts_none__"');
+});
+
+test('buildGmailQuery_ includes Bank of America when its toggle is on', () => {
+  const ctx = loadBundle([
+    ['Import USAA', false],
+    ['Import Chase', false],
+    ['Import Venmo', false],
+    ['Import Amex', false],
+    ['Import Bank of America', true]
+  ]);
+  const q = ctx.buildGmailQuery_();
+  assert.match(q, /from:onlinebanking@ealerts\.bankofamerica\.com/);
+  assert.doesNotMatch(q, /from:usaa\./);
 });

@@ -166,6 +166,18 @@ Redaction attention naturally goes to card numbers and names, but `CTLP*CANTEEN 
 
 A cell whose value begins with `=`, `+`, `-`, or `@` is evaluated by Sheets. Email subject lines come from outside the system, so they go through `safeCellText_`, which prefixes those with an apostrophe. The same applies to any future field sourced from message content.
 
+### A forwarded sample is not the bank's email
+
+**What happened.** The Bank of America debit-card sample arrived as a Gmail forward from the account holder. Its `From` was a personal Gmail address, its HTML was wrapped in a `gmail_quote` block with a second From/Date/Subject header, and its `text/plain` part was Gmail's rendering of the HTML, with bold values marked by asterisks (`ending in *4321*`, `Purchase made at *MERCHANT*`). None of those come from the bank.
+
+**How to apply.** Trust the address in the quoted `From:` line (`onlinebanking@ealerts.bankofamerica.com`), never the forwarder's. The forwarded copy itself will, and should, keep landing in Import Issues as an untrusted sender. Build the fixture from the HTML part with the forward wrapper removed and quoted-printable decoded: soft line breaks (`December 08=` / `, 2026`) split values mid-token. Prefer HTML for that institution in `parseAlert` instead of teaching the parser about forwarding asterisks.
+
+### A fixture's header comment can leak into the body the parser sees
+
+**What happened.** `htmlToText_` has no comment handling. A `<!-- ... -->` block disappears only because `<[^>]+>` happens to swallow it as one tag, and that works only if the comment contains no `>`. A comment that mentions `<b>`, `<br />`, or `<span>` is cut at that first `>`, and the rest of its prose becomes body text. The Bank of America fixture's first draft leaked `Subject: Your debit card was used`, which would have satisfied the router even if the real headline were gone. Four older fixtures (`chase-daily-summary`, `chase-zelle-received`, `usaa-account-debit`, `usaa-deposit`) leak their comments today.
+
+**How to apply.** Keep `<` and `>` out of fixture header comments, or strip the leading comment in the test before calling `parseAlert` (as `tests/bofa.test.js` does). To check a fixture, compare `normalizeText_(htmlToText_(raw))` with and without comments removed; the lengths should match.
+
 ### Fixtures must preserve structure, not content
 
 A redacted fixture is only useful if it still exercises the real parsing path. Keep the tag nesting, field labels, whitespace, and quirks (including the unclosed `<a>` tag in Chase's date cell); replace only the values, with obviously fictitious ones.
