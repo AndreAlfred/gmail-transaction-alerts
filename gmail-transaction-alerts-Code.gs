@@ -28,7 +28,10 @@
  *   Chase and Venmo alerts do not include a cardholder name, so that cell is
  *   blank on those rows. Amex large-purchase alerts take Cardholder from the
  *   Dear greeting when present; Card Type is "credit"; Last 4 stores Account
- *   Ending as shown (often five digits). Chase outbound transfers use Card Type "transfer"
+ *   Ending as shown (often five digits). Bank of America debit card alerts
+ *   use Card Type "debit"; Merchant is the bank's descriptor as shown
+ *   (including any phone number and state), and Cardholder is blank.
+ *   Chase outbound transfers use Card Type "transfer"
  *   and Event Type transfer_out; Merchant is the recipient. Chase Zelle
  *   receipts use Card Type "zelle" and Event Type zelle_received; Merchant is
  *   the sender, and Last 4 is blank because the alert has no account number.
@@ -44,7 +47,7 @@
 
 // ===== appsscript/Config.gs =====
 var APP_CONFIG = Object.freeze({
-  parserVersion: '1.12.1',
+  parserVersion: '1.13.0',
   // USAA now sends from mailcenter; the older omem subdomain is retired and
   // was removed deliberately. Entries are matched as exact addresses -- adding
   // or correcting one is the supported fix for a rejected sender; loosening the
@@ -54,7 +57,8 @@ var APP_CONFIG = Object.freeze({
     'usaa.customer.service@mailcenter.usaa.com': 'USAA',
     'no.reply.alerts@chase.com': 'Chase',
     'venmo@venmo.com': 'Venmo',
-    'americanexpress@welcome.americanexpress.com': 'Amex'
+    'americanexpress@welcome.americanexpress.com': 'Amex',
+    'onlinebanking@ealerts.bankofamerica.com': 'Bank of America'
   }),
   // Setup sheet rows that gate which institutions are searched. Seeded as TRUE
   // once; initialize never overwrites an existing Value.
@@ -62,7 +66,8 @@ var APP_CONFIG = Object.freeze({
     'Import USAA': 'USAA',
     'Import Chase': 'Chase',
     'Import Venmo': 'Venmo',
-    'Import Amex': 'Amex'
+    'Import Amex': 'Amex',
+    'Import Bank of America': 'Bank of America'
   }),
   supportedIntervals: Object.freeze([1, 5, 10, 15, 30, 60]),
   labels: Object.freeze({
@@ -155,10 +160,14 @@ function parseAlert(sender, subject, htmlBody, plainBody) {
   if (institution === 'Venmo' && htmlText) text = htmlText;
   // Amex alerts are HTML-only (no useful text/plain part).
   if (institution === 'Amex' && htmlText) text = htmlText;
+  // Bank of America's fields are bold table cells; a Gmail-rendered plain part
+  // wraps them in asterisks (*4321*). Read the HTML, which has the real values.
+  if (institution === 'Bank of America' && htmlText) text = htmlText;
   if (institution === 'USAA') return parseUsaa_(text);
   if (institution === 'Chase') return parseChase_(subject, text);
   if (institution === 'Venmo') return parseVenmo_(subject, text);
   if (institution === 'Amex') return parseAmex_(subject, text);
+  if (institution === 'Bank of America') return parseBofa_(subject, text);
   return { outcome: 'needs_review', institution: institution, reason: 'Unsupported institution' };
 }
 
@@ -685,6 +694,63 @@ function parseAmexPurchase_(text) {
   }};
 }
 
+// Bank of America "Your debit card was used". Fields are two-cell table rows
+// that normalize to a label line followed by its value line:
+//   Your debit card / ending in NNNN, Amount, Purchase made at, Purchase date.
+// The intro sentence also begins "Your debit card", so last 4 is read only
+// from "ending in". The merchant cell is the bank's padded descriptor
+// ("NAME        -PHONE   ,ST", whitespace collapsed by normalizeText_) and is
+// kept as shown. The alert names no cardholder. Card Type is "debit" from the
+// alert wording. Other Bank of America mail goes to review.
+function parseBofa_(subject, text) {
+  var combined = normalizeText_((subject || '') + '\n' + text);
+  if (/\bYour debit card was used\b/i.test(combined)) return parseBofaDebitCardUsed_(text);
+  return { outcome: 'needs_review', institution: 'Bank of America', reason: 'Unsupported Bank of America alert format' };
+}
+
+var BOFA_FIELD_LABEL_ = /^(?:Your debit card|Amount|Purchase made at|Purchase date|VIEW DETAILS)\b/i;
+
+// Value after a label, on the same line or after any whitespace-only lines.
+// A known label in the value position means the cell was empty.
+function bofaLabeledValue_(body, label) {
+  var m = body.match(new RegExp('(?:^|\\n)\\s*' + label + '\\b\\s*:?\\s*([^\\n]+)', 'i'));
+  if (!m) return null;
+  var value = String(m[1]).trim();
+  return value && !BOFA_FIELD_LABEL_.test(value) ? value : null;
+}
+
+function parseBofaDebitCardUsed_(text) {
+  var body = normalizeText_(text);
+  var card = body.match(/(?:^|\n)\s*Your debit card\s+ending in\s+(\d{4})\b/i);
+  var amount = bofaLabeledValue_(body, 'Amount');
+  var merchant = bofaLabeledValue_(body, 'Purchase made at');
+  var date = bofaLabeledValue_(body, 'Purchase date');
+
+  if (!amount || !merchant || !date) {
+    return { outcome: 'needs_review', institution: 'Bank of America', reason: 'Unsupported or incomplete Bank of America debit card alert' };
+  }
+
+  var amountMatch = amount.match(/^(\$[\d,]+\.\d{2})\b/);
+  // Capture only "Month DD, YYYY"; parseMonthNameDate_ is anchored.
+  var dateMatch = date.match(/^([A-Za-z]{3,9}\.?\s+\d{1,2},\s*\d{4})/);
+  var parsedDate = dateMatch ? parseMonthNameDate_(dateMatch[1]) : null;
+  var parsedAmount = amountMatch ? parseAmount_(amountMatch[1]) : NaN;
+  if (!parsedDate || !Number.isFinite(parsedAmount)) {
+    return { outcome: 'needs_review', institution: 'Bank of America', reason: 'Invalid Bank of America date or amount' };
+  }
+
+  return { outcome: 'imported', transaction: {
+    transactionDate: parsedDate,
+    institution: 'Bank of America',
+    cardType: 'debit',
+    last4: card ? card[1] : '',
+    cardholder: '',
+    merchant: merchant,
+    amount: parsedAmount,
+    eventType: 'purchase_authorization'
+  }};
+}
+
 // ===== appsscript/Workbook.gs =====
 var TRANSACTION_HEADERS = ['Imported At','Transaction Date','Institution','Card Type','Last 4','Cardholder','Merchant','Amount','Gmail Message ID','Email Received At','Event Type','Parser Version','Fingerprint'];
 // 'Subject' and 'From' are recorded so a reviewer can judge an issue without
@@ -955,7 +1021,7 @@ function isInstitutionEnabled_(institution) {
   return isEnabledSetting_(value);
 }
 
-// Seed Import USAA / Chase / Venmo / Amex as TRUE if absent. Never overwrite a Value.
+// Seed Import USAA / Chase / Venmo / Amex / Bank of America as TRUE if absent. Never overwrite a Value.
 function ensureImportToggles_() {
   var s = getOrCreateSheet_('Setup', ['Setting', 'Value']);
   var values = s.getDataRange().getValues();
